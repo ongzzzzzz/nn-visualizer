@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TF.js Architecture Visualizer</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body, html {
+            margin: 0; padding: 0; height: 100vh; width: 100vw;
+            overflow: hidden; display: flex; flex-direction: column;
+            background-color: #121212; color: #ffffff; font-family: sans-serif;
+        }
+
+        #canvas-container {
+            flex: 2; width: 100%; position: relative; min-height: 0;
+        }
+
+        canvas { display: block; width: 100%; height: 100%; }
+
+        #bottom-panel {
+            flex: 1; width: 100%; background-color: #1e1e1e;
+            border-top: 2px solid #333; display: flex; flex-direction: row; min-height: 0;
+        }
+
+        .panel-section {
+            flex: 1; padding: 12px 20px; box-sizing: border-box;
+            border-right: 2px solid #333; display: flex; flex-direction: column; min-height: 0;
+        }
+
+        .panel-section:last-child { border-right: none; }
+
+        .section-title {
+            margin: 0 0 8px 0; font-size: 11px; text-transform: uppercase;
+            letter-spacing: 1.5px; color: #888; flex-shrink: 0;
+        }
+
+        .control-row {
+            display: flex; gap: 10px; margin-bottom: 6px; flex-shrink: 0;
+        }
+        .control-item {
+            flex: 1; display: flex; flex-direction: column;
+        }
+        label { font-size: 11px; margin-bottom: 3px; color: #ccc; }
+        input[type="text"], input[type="number"], select {
+            width: 100%; padding: 5px 8px; background: #2a2a2a; border: 1px solid #444;
+            color: white; border-radius: 4px; box-sizing: border-box; font-size: 12px;
+        }
+
+        .btn-row {
+            display: flex; gap: 6px; flex-shrink: 0; margin-top: 4px;
+        }
+        button {
+            background: #4CAF50; color: white; border: none;
+            padding: 6px 4px; font-weight: bold; cursor: pointer;
+            border-radius: 4px; transition: background 0.2s; font-size: 11px;
+            display: flex; justify-content: center; align-items: center;
+        }
+        button:hover { background: #45a049; }
+        button:disabled { background: #444; cursor: not-allowed; color: #777; }
+        #loadBtn { background: #2196F3; }
+        #loadBtn:hover { background: #1976D2; }
+        #stepBtn { background: #9C27B0; }
+        #stepBtn:hover { background: #7B1FA2; }
+        #predictBtn { background: #FF9800; }
+        #predictBtn:hover { background: #F57C00; }
+
+        #plotCanvas { max-height: 100%; max-width: 100%; }
+
+        #weightCanvas {
+            max-width: 100%; max-height: 100%;
+            image-rendering: pixelated; background-color: #000;
+            cursor: crosshair;
+        }
+
+        #weight-vis-container {
+            flex: 1; display: flex; justify-content: center; align-items: center;
+            overflow: hidden; margin-top: 10px; min-height: 0;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="canvas-container">
+        <canvas id="nnCanvas"></canvas>
+    </div>
+
+    <div id="bottom-panel">
+        <div id="sim-controls" class="panel-section">
+            <h2 class="section-title">Sim Controls</h2>
+
+            <div class="control-row">
+                <div class="control-item">
+                    <label>Hidden Layers (comma separated)</label>
+                    <input type="text" id="layerSizes" value="128, 64" oninput="triggerRebuild()">
+                </div>
+            </div>
+
+            <div class="control-row">
+                <div class="control-item">
+                    <label>Epochs per Run</label>
+                    <input type="number" id="epochCount" value="10" min="1">
+                </div>
+                <div class="control-item">
+                    <label>Learning Rate</label>
+                    <input type="number" id="learningRate" value="0.01" step="0.001" min="0.0001" oninput="triggerRebuild()">
+                </div>
+            </div>
+
+            <div class="control-row">
+                <div class="control-item">
+                    <label>Activation (Hidden)</label>
+                    <select id="activationSelect" onchange="triggerRebuild()">
+                        <option value="relu">ReLU</option>
+                        <option value="sigmoid">Sigmoid</option>
+                        <option value="tanh">Tanh</option>
+                    </select>
+                </div>
+                <div class="control-item">
+                    <label>Loss Function</label>
+                    <select id="lossSelect" onchange="triggerRebuild()">
+                        <option value="categoricalCrossentropy">Cross Entropy</option>
+                        <option value="meanSquaredError">MSE</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="btn-row" style="margin-top: 2px;">
+                <button id="loadBtn" onclick="loadMnistData()" style="flex: 1;">1. Load MNIST</button>
+                <button id="predictBtn" onclick="classifyRandomDigit()" disabled style="flex: 1;">3. Classify</button>
+            </div>
+            <div class="btn-row">
+                <button id="trainBtn" onclick="runTraining(false)" disabled style="flex: 2;">2. Run Train</button>
+                <button id="stepBtn" onclick="runTraining(true)" disabled style="flex: 1;">2. Step (+1)</button>
+            </div>
+
+            <div id="statusText" style="margin-top: 6px; font-size: 11px; color: #aaa;">Data not loaded.</div>
+        </div>
+
+        <div id="plots" class="panel-section">
+            <h2 class="section-title">Training Accuracy</h2>
+            <div style="flex: 1; position: relative; min-height: 0;">
+                <canvas id="plotCanvas"></canvas>
+            </div>
+        </div>
+
+        <div id="weight-vis" class="panel-section">
+            <h2 class="section-title">Layer Weights</h2>
+            <select id="layerSelect" onchange="drawWeights()" disabled style="flex-shrink: 0;">
+                <option>Waiting for training...</option>
+            </select>
+            <div id="weight-vis-container">
+                <canvas id="weightCanvas"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- 1. SETUP MAIN CANVAS ---
+        const canvas = document.getElementById('nnCanvas');
+        const ctx = canvas.getContext('2d');
+        const container = document.getElementById('canvas-container');
+
+        function resizeCanvas() {
+            canvas.width = container.clientWidth;
+            canvas.height = container.clientHeight;
+            updateArchitecture();
+        }
+        window.addEventListener('resize', resizeCanvas);
+
+        // --- HOVER & ACTIVATION STATE VARIABLES ---
+        let hoveredWeightCol = -1;
+        let activeWeightLayer = -1;
+        let layerActivations = null;
+
+        // --- 2. DATASET & INFERENCE STATE ---
+        const NUM_SAMPLES = 2000;
+        let mnistImages = null;
+        let mnistLabels = null;
+
+        let sampleImage = null;
+        let currentTrueLabel = null;
+        let currentPredictions = null;
+
+        async function loadMnistData() {
+            const loadBtn = document.getElementById('loadBtn');
+            const status = document.getElementById('statusText');
+            loadBtn.disabled = true;
+            status.innerText = "Fetching labels...";
+
+            try {
+                const labelsRes = await fetch('https://storage.googleapis.com/learnjs-data/model-builder/mnist_labels_uint8');
+                const labelsBuffer = await labelsRes.arrayBuffer();
+
+                const rawLabels = new Uint8Array(labelsBuffer).slice(0, NUM_SAMPLES * 10);
+                mnistLabels = new Uint8Array(NUM_SAMPLES);
+                for (let i = 0; i < NUM_SAMPLES; i++) {
+                    for (let classIdx = 0; classIdx < 10; classIdx++) {
+                        if (rawLabels[i * 10 + classIdx] === 1) {
+                            mnistLabels[i] = classIdx;
+                            break;
+                        }
+                    }
+                }
+
+                status.innerText = "Fetching images sprite...";
+                const img = new Image();
+                img.crossOrigin = 'anonymous';
+                img.src = 'https://storage.googleapis.com/learnjs-data/model-builder/mnist_images.png';
+
+                await new Promise((resolve, reject) => {
+                    img.onload = resolve;
+                    img.onerror = reject;
+                });
+
+                status.innerText = "Processing pixels...";
+                const offscreen = document.createElement('canvas');
+                offscreen.width = 784;
+                offscreen.height = NUM_SAMPLES;
+                const oCtx = offscreen.getContext('2d', { willReadFrequently: true });
+
+                oCtx.drawImage(img, 0, 0, 784, NUM_SAMPLES, 0, 0, 784, NUM_SAMPLES);
+                const imgData = oCtx.getImageData(0, 0, 784, NUM_SAMPLES).data;
+
+                mnistImages = new Float32Array(NUM_SAMPLES * 784);
+                for (let i = 0; i < NUM_SAMPLES * 784; i++) {
+                    mnistImages[i] = imgData[i * 4] / 255.0;
+                }
+
+                pickRandomSample();
+
+                status.innerText = `Loaded ${NUM_SAMPLES} samples! Ready to configure/train.`;
+                document.getElementById('trainBtn').disabled = false;
+                document.getElementById('stepBtn').disabled = false;
+                loadBtn.innerText = "Dataset Loaded";
+
+            } catch (err) {
+                status.innerText = "Error loading data. See console.";
+                console.error(err);
+                loadBtn.disabled = false;
+            }
+        }
+
+        function pickRandomSample() {
+            if (!mnistImages) return;
+            const randIdx = Math.floor(Math.random() * NUM_SAMPLES);
+            sampleImage = mnistImages.slice(randIdx * 784, (randIdx + 1) * 784);
+            currentTrueLabel = mnistLabels[randIdx];
+            currentPredictions = null;
+            layerActivations = null;
+            updateArchitecture();
+        }
+
+        async function classifyRandomDigit() {
+            if (!currentModel) return;
+            pickRandomSample();
+
+            layerActivations = [];
+            layerActivations.push(Array.from(sampleImage));
+
+            let currentTensor = tf.tensor2d(sampleImage, [1, 784]);
+
+            for (let i = 0; i < currentModel.layers.length; i++) {
+                const nextTensor = currentModel.layers[i].apply(currentTensor);
+                currentTensor.dispose();
+
+                const data = await nextTensor.data();
+                layerActivations.push(Array.from(data));
+
+                currentTensor = nextTensor;
+            }
+
+            currentPredictions = layerActivations[layerActivations.length - 1];
+            currentTensor.dispose();
+
+            updateArchitecture();
+        }
+
+        // --- 3. ARCHITECTURE VISUALIZATION ---
+        function getArchitecture() {
+            const inputVal = document.getElementById('layerSizes').value;
+            const hidden = inputVal.split(',').map(n => parseInt(n.trim())).filter(n => !isNaN(n) && n > 0);
+            return [784, ...hidden, 10];
+        }
+
+        function drawNetwork() {
+            const arch = getArchitecture();
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            const startX = 240;
+            const endX = canvas.width - 180;
+            const networkWidth = endX - startX;
+            const layerWidth = arch.length > 1 ? networkWidth / (arch.length - 1) : 0;
+            const maxNodesToDraw = 10;
+
+            const layerNodes = arch.map((size, layerIndex) => {
+                const x = startX + (layerWidth * layerIndex);
+                const nodesToDraw = Math.min(size, maxNodesToDraw);
+                const hasEllipsis = size > maxNodesToDraw;
+                const totalItems = hasEllipsis ? nodesToDraw + 1 : nodesToDraw;
+
+                const spacing = Math.min(40, canvas.height / (totalItems + 2));
+                const startY = (canvas.height - (totalItems - 1) * spacing) / 2;
+
+                const nodes = [];
+                for (let i = 0; i < nodesToDraw; i++) {
+                    nodes.push({ x: x, y: startY + i * spacing, isEllipsis: false });
+                }
+
+                if (hasEllipsis) {
+                    nodes.push({ x: x, y: startY + nodesToDraw * spacing, isEllipsis: true });
+                }
+                return nodes;
+            });
+
+            if (sampleImage) {
+                const imgSize = 100;
+                const imgX = (startX - imgSize) / 2;
+                const imgY = (canvas.height - imgSize) / 2;
+
+                const tempCnv = document.createElement('canvas');
+                tempCnv.width = 28; tempCnv.height = 28;
+                const tCtx = tempCnv.getContext('2d');
+                const tData = tCtx.createImageData(28, 28);
+
+                for(let i = 0; i < 784; i++) {
+                    const val = sampleImage[i] * 255;
+                    tData.data[i*4] = val;
+                    tData.data[i*4+1] = val;
+                    tData.data[i*4+2] = val;
+                    tData.data[i*4+3] = 255;
+                }
+                tCtx.putImageData(tData, 0, 0);
+
+                ctx.imageSmoothingEnabled = false;
+                ctx.drawImage(tempCnv, imgX, imgY, imgSize, imgSize);
+                ctx.imageSmoothingEnabled = true;
+
+                ctx.strokeStyle = "#444";
+                ctx.strokeRect(imgX, imgY, imgSize, imgSize);
+
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.03)";
+                ctx.lineWidth = 1;
+                layerNodes[0].forEach(node => {
+                    ctx.beginPath();
+                    ctx.moveTo(imgX + imgSize, imgY + (imgSize/2));
+                    ctx.lineTo(node.x, node.y);
+                    ctx.stroke();
+                });
+
+                ctx.fillStyle = "#aaa";
+                ctx.font = "14px Arial";
+                ctx.textAlign = "center";
+                ctx.fillText(`Input: ${currentTrueLabel}`, imgX + imgSize/2, imgY + imgSize + 25);
+            }
+
+            // 1. Draw standard faint edges
+            ctx.lineWidth = 1;
+            for (let i = 0; i < layerNodes.length - 1; i++) {
+                layerNodes[i].forEach(nodeA => {
+                    layerNodes[i + 1].forEach((nodeB, idxB) => {
+                        const isTargetHoveredLayer = (hoveredWeightCol !== -1) && (i === activeWeightLayer);
+                        let isHoveredEdge = false;
+
+                        if (isTargetHoveredLayer) {
+                            if (!nodeB.isEllipsis && idxB === hoveredWeightCol) {
+                                isHoveredEdge = true;
+                            } else if (nodeB.isEllipsis && hoveredWeightCol >= maxNodesToDraw) {
+                                isHoveredEdge = true;
+                            }
+                        }
+
+                        if (!isHoveredEdge) {
+                            ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+                            ctx.beginPath();
+                            ctx.moveTo(nodeA.x, nodeA.y);
+                            ctx.lineTo(nodeB.x, nodeB.y);
+                            ctx.stroke();
+                        }
+                    });
+                });
+            }
+
+            // 2. Draw highlighted edges strictly on top
+            if (hoveredWeightCol !== -1 && activeWeightLayer !== -1 && activeWeightLayer < layerNodes.length - 1) {
+                const targetLayer = layerNodes[activeWeightLayer + 1];
+                const sourceLayer = layerNodes[activeWeightLayer];
+
+                let targetNode;
+                if (hoveredWeightCol < maxNodesToDraw) {
+                    targetNode = targetLayer[hoveredWeightCol];
+                } else {
+                    targetNode = targetLayer.find(n => n.isEllipsis);
+                }
+
+                if (targetNode) {
+                    ctx.strokeStyle = "rgba(255, 235, 59, 0.8)";
+                    ctx.lineWidth = 2;
+                    sourceLayer.forEach(nodeA => {
+                        ctx.beginPath();
+                        ctx.moveTo(nodeA.x, nodeA.y);
+                        ctx.lineTo(targetNode.x, targetNode.y);
+                        ctx.stroke();
+                    });
+                }
+            }
+
+            // 3. Draw nodes (Dynamic Activation Color-Coding)
+            layerNodes.forEach((layer, layerIdx) => {
+                layer.forEach((node, nodeIdx) => {
+                    if (node.isEllipsis) {
+                        const isHovered = (hoveredWeightCol !== -1) &&
+                                          (layerIdx === activeWeightLayer + 1) &&
+                                          (hoveredWeightCol >= maxNodesToDraw);
+
+                        ctx.fillStyle = isHovered ? "#FFeb3b" : "#aaa";
+                        ctx.beginPath(); ctx.arc(node.x, node.y - 6, 2, 0, Math.PI * 2); ctx.fill();
+                        ctx.beginPath(); ctx.arc(node.x, node.y, 2, 0, Math.PI * 2); ctx.fill();
+                        ctx.beginPath(); ctx.arc(node.x, node.y + 6, 2, 0, Math.PI * 2); ctx.fill();
+                    } else {
+                        const isHovered = (hoveredWeightCol !== -1) &&
+                                          (layerIdx === activeWeightLayer + 1) &&
+                                          (nodeIdx === hoveredWeightCol);
+
+                        ctx.beginPath();
+                        ctx.arc(node.x, node.y, isHovered ? 8 : 6, 0, Math.PI * 2);
+
+                        // Default to structural gray if no inference activation data exists yet
+                        let nodeColor = "#555";
+
+                        if (layerActivations && layerActivations[layerIdx]) {
+                            const layerVals = layerActivations[layerIdx];
+                            let maxInLayer = Math.max(...layerVals.map(Math.abs));
+                            if (maxInLayer === 0) maxInLayer = 1;
+
+                            const val = layerVals[nodeIdx];
+                            const ratio = Math.min(1, Math.abs(val) / maxInLayer);
+
+                            // Interpolate between low activation state (dark gray) and active states
+                            const rBase = 50, gBase = 50, bBase = 50;
+                            let rTarget = 76, gTarget = 175, bTarget = 80;   // Bright Green (Positive)
+
+                            if (val < 0) {
+                                rTarget = 244; gTarget = 67; bTarget = 54;   // Bright Red (Negative, e.g. Tanh)
+                            }
+
+                            const r = Math.floor(rBase + (rTarget - rBase) * ratio);
+                            const g = Math.floor(gBase + (gTarget - gBase) * ratio);
+                            const b = Math.floor(bBase + (bTarget - bBase) * ratio);
+                            nodeColor = `rgb(${r}, ${g}, ${b})`;
+                        }
+
+                        ctx.fillStyle = isHovered ? "#FFeb3b" : nodeColor;
+                        ctx.fill();
+                        ctx.strokeStyle = isHovered ? "#FFF" : "#121212";
+                        ctx.lineWidth = 2;
+                        ctx.stroke();
+                    }
+                });
+            });
+
+            // 4. Draw output layer probabilities
+            const outLayer = layerNodes[layerNodes.length - 1];
+            let maxProbIdx = -1;
+            if (currentPredictions) {
+                maxProbIdx = currentPredictions.indexOf(Math.max(...currentPredictions));
+            }
+
+            outLayer.forEach((node, idx) => {
+                if (node.isEllipsis) return;
+
+                ctx.font = "14px Arial";
+                ctx.textAlign = "left";
+
+                if (currentPredictions) {
+                    const prob = currentPredictions[idx];
+                    const isCorrect = (maxProbIdx === currentTrueLabel);
+
+                    ctx.fillStyle = "#fff";
+                    ctx.fillText(idx, node.x + 15, node.y + 5);
+
+                    const maxBarLen = 60;
+                    const barLen = prob * maxBarLen;
+
+                    if (idx === maxProbIdx) {
+                        ctx.fillStyle = isCorrect ? "#4CAF50" : "#F44336";
+                    } else {
+                        ctx.fillStyle = "#555";
+                    }
+
+                    ctx.fillRect(node.x + 30, node.y - 6, barLen, 12);
+                    ctx.strokeStyle = "#333";
+                    ctx.strokeRect(node.x + 30, node.y - 6, maxBarLen, 12);
+                } else {
+                    ctx.fillStyle = "#888";
+                    ctx.fillText(idx, node.x + 15, node.y + 5);
+                }
+            });
+
+            // 5. Draw Layer labels
+            ctx.fillStyle = "#aaa";
+            ctx.font = "14px Arial";
+            ctx.textAlign = "center";
+            arch.forEach((size, i) => {
+                const x = startX + (layerWidth * i);
+                ctx.fillText(`Layer: ${size}`, x, canvas.height - 20);
+            });
+        }
+
+        function updateArchitecture() { drawNetwork(); }
+
+        // --- 4. CHART.JS SETUP ---
+        const plotCtx = document.getElementById('plotCanvas').getContext('2d');
+        let accuracyChart = new Chart(plotCtx, {
+            type: 'line',
+            data: { labels: [], datasets: [{ label: 'Accuracy', data: [], borderColor: '#4CAF50', tension: 0.1 }] },
+            options: { responsive: true, maintainAspectRatio: false, scales: { y: { min: 0, max: 1 } } }
+        });
+
+        // --- 5. TF.JS MODEL PIPELINE ---
+        let currentModel = null;
+        let layerWeightsData = [];
+        let weightShapes = [];
+        let modelNeedsRebuild = true;
+        let currentEpoch = 0;
+
+        function triggerRebuild() {
+            modelNeedsRebuild = true;
+            currentEpoch = 0;
+            layerActivations = null;
+            document.getElementById('predictBtn').disabled = true; // Lock out classification on architecture shift
+            document.getElementById('statusText').innerText = "Settings changed. Ready to rebuild model.";
+            updateArchitecture();
+        }
+
+        async function runTraining(isStepping = false) {
+            if (modelNeedsRebuild || !currentModel) {
+                if (currentModel) currentModel.dispose();
+
+                const arch = getArchitecture();
+                const hidden = arch.slice(1, -1);
+                const activation = document.getElementById('activationSelect').value;
+                const lossFunc = document.getElementById('lossSelect').value;
+                const learningRate = parseFloat(document.getElementById('learningRate').value);
+
+                currentModel = tf.sequential();
+                if (hidden.length > 0) {
+                    currentModel.add(tf.layers.dense({ units: hidden[0], inputShape: [784], activation: activation }));
+                    for (let i = 1; i < hidden.length; i++) {
+                        currentModel.add(tf.layers.dense({ units: hidden[i], activation: activation }));
+                    }
+                    currentModel.add(tf.layers.dense({ units: 10, activation: 'softmax' }));
+                } else {
+                    currentModel.add(tf.layers.dense({ units: 10, inputShape: [784], activation: 'softmax' }));
+                }
+
+                currentModel.compile({
+                    optimizer: tf.train.adam(learningRate),
+                    loss: lossFunc,
+                    metrics: ['accuracy']
+                });
+
+                accuracyChart.data.labels = [];
+                accuracyChart.data.datasets[0].data = [];
+                accuracyChart.update();
+
+                currentEpoch = 0;
+                modelNeedsRebuild = false;
+            }
+
+            const runEpochs = parseInt(document.getElementById('epochCount').value);
+            const stepsToExecute = isStepping ? 1 : runEpochs;
+
+            if (stepsToExecute <= 0) return;
+
+            const btn = document.getElementById('trainBtn');
+            const stepBtn = document.getElementById('stepBtn');
+            const status = document.getElementById('statusText');
+
+            btn.disabled = true;
+            stepBtn.disabled = true;
+
+            const xs = tf.tensor2d(mnistImages, [NUM_SAMPLES, 784]);
+            const ys = tf.oneHot(tf.tensor1d(mnistLabels, 'int32'), 10);
+
+            for (let i = 0; i < stepsToExecute; i++) {
+                status.innerText = `Training... Epoch ${currentEpoch + 1}`;
+
+                const history = await currentModel.fit(xs, ys, {
+                    epochs: 1,
+                    batchSize: 64
+                });
+
+                currentEpoch++;
+                const currentAccuracy = history.history.acc[0];
+
+                accuracyChart.data.labels.push(`Ep ${currentEpoch}`);
+                accuracyChart.data.datasets[0].data.push(currentAccuracy);
+                accuracyChart.update();
+            }
+
+            btn.disabled = false;
+            stepBtn.disabled = false;
+            document.getElementById('predictBtn').disabled = false; // Unlock classification upon valid training history
+            status.innerText = `Paused at epoch ${currentEpoch}. Ready to continue.`;
+
+            xs.dispose();
+            ys.dispose();
+
+            await processWeights();
+            classifyRandomDigit();
+        }
+
+        // --- 6. WEIGHT VISUALIZATION & INTERACTIVITY ---
+        async function processWeights() {
+            const select = document.getElementById('layerSelect');
+            select.innerHTML = '';
+            layerWeightsData = [];
+            weightShapes = [];
+
+            for (let i = 0; i < currentModel.layers.length; i++) {
+                const weightsTensor = currentModel.layers[i].getWeights()[0];
+                if (weightsTensor) {
+                    const shape = weightsTensor.shape;
+                    const data = await weightsTensor.data();
+
+                    layerWeightsData.push(data);
+                    weightShapes.push(shape);
+
+                    const option = document.createElement('option');
+                    option.value = layerWeightsData.length - 1;
+                    option.text = `Dense Layer ${i + 1} (${shape[0]} × ${shape[1]})`;
+                    select.appendChild(option);
+                }
+            }
+
+            select.disabled = false;
+            drawWeights();
+        }
+
+        function drawWeights() {
+            const select = document.getElementById('layerSelect');
+            if (select.selectedIndex === -1 || layerWeightsData.length === 0) {
+                activeWeightLayer = -1;
+                return;
+            }
+
+            activeWeightLayer = parseInt(select.value);
+            const data = layerWeightsData[activeWeightLayer];
+            const [rows, cols] = weightShapes[activeWeightLayer];
+
+            const wCanvas = document.getElementById('weightCanvas');
+            wCanvas.width = cols;
+            wCanvas.height = rows;
+
+            const wCtx = wCanvas.getContext('2d');
+            const imgData = wCtx.createImageData(cols, rows);
+
+            let maxVal = 0;
+            for (let i = 0; i < data.length; i++) {
+                if (Math.abs(data[i]) > maxVal) maxVal = Math.abs(data[i]);
+            }
+            if (maxVal === 0) maxVal = 1;
+
+            for (let i = 0; i < data.length; i++) {
+                const val = data[i];
+                const normalized = Math.abs(val) / maxVal;
+                const intensity = Math.floor(normalized * 255);
+                const pixelIdx = i * 4;
+
+                if (val > 0) {
+                    imgData.data[pixelIdx] = 0;
+                    imgData.data[pixelIdx + 1] = intensity;
+                    imgData.data[pixelIdx + 2] = 0;
+                } else {
+                    imgData.data[pixelIdx] = intensity;
+                    imgData.data[pixelIdx + 1] = 0;
+                    imgData.data[pixelIdx + 2] = 0;
+                }
+                imgData.data[pixelIdx + 3] = 255;
+            }
+
+            wCtx.putImageData(imgData, 0, 0);
+
+            if (hoveredWeightCol !== -1 && hoveredWeightCol < cols) {
+                wCtx.fillStyle = "rgba(255, 235, 59, 0.4)";
+                wCtx.fillRect(hoveredWeightCol, 0, 1, rows);
+            }
+        }
+
+        // --- HOVER EVENT LISTENERS ---
+        const weightCanvas = document.getElementById('weightCanvas');
+        weightCanvas.addEventListener('mousemove', (e) => {
+            if (activeWeightLayer === -1) return;
+
+            const rect = weightCanvas.getBoundingClientRect();
+            const scaleX = weightCanvas.width / rect.width;
+            const x = (e.clientX - rect.left) * scaleX;
+
+            const col = Math.floor(x);
+
+            if (col !== hoveredWeightCol) {
+                hoveredWeightCol = col;
+                drawWeights();
+                updateArchitecture();
+            }
+        });
+
+        weightCanvas.addEventListener('mouseleave', () => {
+            if (hoveredWeightCol !== -1) {
+                hoveredWeightCol = -1;
+                drawWeights();
+                updateArchitecture();
+            }
+        });
+
+        resizeCanvas();
+    </script>
+</body>
+</html>
